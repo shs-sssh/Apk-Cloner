@@ -218,7 +218,12 @@ class ManifestPatcher {
 				tagName == "application" && attrName == "appComponentFactory" && spoofingData != null -> {
 					foundAppComponentFactory = true
 					if (attr.type == NodeVisitor.TYPE_STRING && attr.value is String) {
-						capturedAppComponentFactory = resolveClassName(attr.value as String, oldPkg)
+						val resolvedFactory = resolveClassName(attr.value as String, oldPkg)
+						capturedAppComponentFactory = if (deepClone) {
+							resolvedFactory.replaceBounded(oldPkg, newPkg)
+						} else {
+							resolvedFactory
+						}
 					}
 					attr.value = HOOK_FACTORY_CLASS
 				}
