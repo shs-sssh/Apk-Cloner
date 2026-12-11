@@ -15,15 +15,22 @@ class NativeLibPatcher(
 		val oldPkgBytes = oldPkg.toByteArray(Charsets.UTF_8)
 		val oldPathBytes = oldPath.toByteArray(Charsets.UTF_8)
 
-		val hasPkg = indexOf(bytes, oldPkgBytes) >= 0
-		val hasPath = indexOf(bytes, oldPathBytes) >= 0
-
-		if (!hasPkg && !hasPath) return null
-
 		val result = bytes.copyOf()
 		val newPkgBytes = newPkg.toByteArray(Charsets.UTF_8)
 		val newPathBytes = newPath.toByteArray(Charsets.UTF_8)
-		var patched = false
+
+		// Some protected native libraries store only the first 16 bytes of the
+		// original package name in a fixed-width binary field (not a C string).
+		// The normal C-string patcher cannot match these truncated identifiers.
+		// Only patch this form when the source name is longer than 16 bytes,
+		// the replacement fits in 16 bytes, and the old prefix occurs exactly once.
+		var patched = replaceUniqueFixedWidthPackagePrefix(
+			result, oldPkgBytes, newPkgBytes, width = 16
+		)
+
+		val hasPkg = indexOf(result, oldPkgBytes) >= 0
+		val hasPath = indexOf(result, oldPathBytes) >= 0
+		if (!hasPkg && !hasPath && !patched) return null
 
 		if (hasPkg) {
 			if (replaceCStrings(result, oldPkgBytes, newPkgBytes)) patched = true
@@ -49,6 +56,31 @@ class NativeLibPatcher(
 	 *      so this check reliably rejects false positives in binary regions.
 	 *   4. The new string must fit in the space up to (and including) the null.
 	 */
+	private fun replaceUniqueFixedWidthPackagePrefix(
+		data: ByteArray,
+		oldPackage: ByteArray,
+		newPackage: ByteArray,
+		width: Int
+	): Boolean {
+		if (oldPackage.size <= width || newPackage.isEmpty() || newPackage.size > width) return false
+
+		val oldPrefix = oldPackage.copyOfRange(0, width)
+		val positions = mutableListOf<Int>()
+		var from = 0
+		while (true) {
+			val pos = indexOf(data, oldPrefix, from)
+			if (pos < 0) break
+			positions.add(pos)
+			from = pos + oldPrefix.size
+		}
+		if (positions.size != 1) return false
+
+		val replacement = ByteArray(width)
+		System.arraycopy(newPackage, 0, replacement, 0, newPackage.size)
+		System.arraycopy(replacement, 0, data, positions[0], width)
+		return true
+	}
+
 	private fun replaceCStrings(data: ByteArray, old: ByteArray, new: ByteArray): Boolean {
 		var pos = 0
 		var replaced = false
