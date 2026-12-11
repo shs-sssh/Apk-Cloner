@@ -251,8 +251,7 @@ class CloneEngine(private val context: Context) {
 					DexPatcher().patchApk(
 						workingApk,
 						settings.sourcePackageName,
-						settings.newPackageName,
-						minSdk
+						settings.newPackageName
 					)
 					onProgress("DEX patched", 65)
 				}
@@ -300,8 +299,7 @@ class CloneEngine(private val context: Context) {
 						DexPatcher().patchApk(
 							splitApk,
 							settings.sourcePackageName,
-							settings.newPackageName,
-							minSdk
+							settings.newPackageName
 						)
 					}
 
