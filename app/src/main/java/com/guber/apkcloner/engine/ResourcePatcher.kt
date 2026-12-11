@@ -165,6 +165,8 @@ class ResourcePatcher {
 		return cm.array
 	}
 
+
+	@Suppress("UNUSED_PARAMETER")
 	fun patch(
 		arscBytes: ByteArray,
 		oldPackageName: String,
@@ -172,39 +174,65 @@ class ResourcePatcher {
 		cloneLabel: String?,
 		labelResId: Int? = null
 	): ByteArray {
-		val pkgs = ArscParser(arscBytes).parse()
+		if (oldPackageName == newPackageName) return arscBytes
+		val result = arscBytes.copyOf()
+		if (result.size < 12 || readU16(result, 0) != 0x0002) return arscBytes
 
-		for (pkg in pkgs) {
-			// Patch the package name in the package chunk header
-			if (pkg.name == oldPackageName) {
-				pkg.name = newPackageName
+		val tableHeaderSize = readU16(result, 2)
+		val tableSize = readU32(result, 4)
+		if (tableHeaderSize < 12 || tableSize > result.size || tableSize < tableHeaderSize) {
+			return arscBytes
+		}
+		val encodedName = newPackageName.toByteArray(Charsets.UTF_16LE)
+		if (encodedName.size >= 256) return arscBytes
+
+		var offset = tableHeaderSize
+		var changed = false
+		while (offset + 8 <= tableSize.toInt()) {
+			val type = readU16(result, offset)
+			val headerSize = readU16(result, offset + 2)
+			val chunkSize = readU32(result, offset + 4)
+			if (headerSize < 8 || chunkSize < headerSize || offset.toLong() + chunkSize > tableSize) {
+				return arscBytes
 			}
 
-			// Walk all types → configs → entries → values
-			// pkg.types is TreeMap<Int, Type> keyed by type ID
-			for ((typeId, type) in pkg.types) {
-				for (config in type.configs) {
-					for ((entryKey, entry) in config.resources) {
-						// Reconstruct the full resource ID to match against manifest label ref (BUG-5)
-						val thisResId = ((pkg.id and 0xFF) shl 24) or ((typeId and 0xFF) shl 16) or (entryKey and 0xFFFF)
-						val isLabelEntry = labelResId != null && thisResId == labelResId
-
-						when (val value = entry.value) {
-							is Value -> {
-								patchValue(value, oldPackageName, newPackageName, cloneLabel, isLabelEntry)
-							}
-							is BagValue -> {
-								for (mapEntry in value.map) {
-									patchValue(mapEntry.value, oldPackageName, newPackageName, cloneLabel, isLabelEntry)
-								}
-							}
-						}
-					}
+			if (type == 0x0200 && headerSize >= 268 && chunkSize >= 268) {
+				val nameOffset = offset + 12
+				val currentName = readPackageName(result, nameOffset)
+				if (currentName == oldPackageName) {
+					java.util.Arrays.fill(result, nameOffset, nameOffset + 256, 0.toByte())
+					System.arraycopy(encodedName, 0, result, nameOffset, encodedName.size)
+					changed = true
 				}
 			}
-		}
 
-		return ArscWriter(pkgs).toByteArray()
+			offset += chunkSize.toInt()
+		}
+		return if (changed) result else arscBytes
+	}
+
+	private fun readPackageName(data: ByteArray, offset: Int): String {
+		val chars = StringBuilder()
+		for (i in 0 until 128) {
+			val low = data[offset + i * 2].toInt() and 0xFF
+			val high = data[offset + i * 2 + 1].toInt() and 0xFF
+			val value = low or (high shl 8)
+			if (value == 0) break
+			chars.append(value.toChar())
+		}
+		return chars.toString()
+	}
+
+	private fun readU16(data: ByteArray, offset: Int): Int {
+		return (data[offset].toInt() and 0xFF) or
+			((data[offset + 1].toInt() and 0xFF) shl 8)
+	}
+
+	private fun readU32(data: ByteArray, offset: Int): Long {
+		return (data[offset].toLong() and 0xFF) or
+			((data[offset + 1].toLong() and 0xFF) shl 8) or
+			((data[offset + 2].toLong() and 0xFF) shl 16) or
+			((data[offset + 3].toLong() and 0xFF) shl 24)
 	}
 
 	private fun patchValue(

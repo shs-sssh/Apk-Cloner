@@ -282,17 +282,17 @@ class ManifestPatcher {
 					capturedRoundIconResId = attr.value as? Int
 				}
 
-				// <application android:label="..."> — always intercept this branch
-				// (BUG-11: no cloneLabel != null condition; prevents fallthrough to
-				// generic handler which would incorrectly mutate a literal label string)
+				// <application android:label="..."> — write clone labels directly
+				// into the manifest. This avoids rebuilding resources.arsc for a label change.
 				tagName == "application" && attrName == "label" -> {
-					if (attr.type == NodeVisitor.TYPE_STRING && attr.value is String) {
-						var v = attr.value as String
-						if (cloneLabel != null) v = cloneLabel
-						else if (v.contains(oldPkg)) v = v.replaceBounded(oldPkg, newPkg)
-						attr.value = v
+					if (cloneLabel != null) {
+						attr.type = NodeVisitor.TYPE_STRING
+						attr.value = cloneLabel
+						capturedLabelResId = null
+					} else if (attr.type == NodeVisitor.TYPE_STRING && attr.value is String) {
+						val value = attr.value as String
+						if (value.contains(oldPkg)) attr.value = value.replaceBounded(oldPkg, newPkg)
 					} else {
-						// Resource reference — capture the ID for ResourcePatcher (BUG-5)
 						capturedLabelResId = attr.value as? Int
 					}
 				}
@@ -306,13 +306,13 @@ class ManifestPatcher {
 					attr.value = overrideTargetSdk
 				}
 
-				// Patch any other attribute that contains the old package as a string.
-				// Component class names were already handled above and won't reach here.
-				attr.type == NodeVisitor.TYPE_STRING && attr.value is String -> {
-					val strVal = attr.value as String
-					if (strVal.contains(oldPkg)) {
-						attr.value = strVal.replaceBounded(oldPkg, newPkg)
-					}
+				// Rename package-scoped permission declarations only. Do not globally
+				// rewrite taskAffinity, process names, metadata, or unrelated string values:
+				// these are intentionally preserved by established MT coexist APKs.
+				tagName in setOf("permission", "uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m") &&
+					attrName == "name" && attr.type == NodeVisitor.TYPE_STRING && attr.value is String -> {
+					val value = attr.value as String
+					if (value.contains(oldPkg)) attr.value = value.replaceBounded(oldPkg, newPkg)
 				}
 			}
 		}
