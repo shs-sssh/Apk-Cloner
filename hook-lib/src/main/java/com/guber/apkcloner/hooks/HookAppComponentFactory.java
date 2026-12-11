@@ -35,10 +35,14 @@ public final class HookAppComponentFactory extends AppComponentFactory {
     private volatile boolean configured;
     private AppComponentFactory delegate;
 
-    private synchronized void configure(ClassLoader cl, String packageName) {
+    private synchronized void configure(ClassLoader cl, String packageName, ApplicationInfo suppliedInfo) {
         if (configured) return;
 
         String originalFactory = null;
+        Bundle suppliedMeta = suppliedInfo != null ? suppliedInfo.metaData : null;
+        if (suppliedMeta != null) {
+            originalFactory = suppliedMeta.getString(META_ORIGINAL_FACTORY);
+        }
         try {
             // Pine loads the injected libpine.so and disables hidden-API restrictions.
             // This lets us obtain the system context before the target Application exists.
@@ -46,13 +50,19 @@ public final class HookAppComponentFactory extends AppComponentFactory {
             PineConfig.debuggable = false;
             Pine.ensureInitialized();
 
-            Context systemContext = getSystemContext();
-            ApplicationInfo info = systemContext.getPackageManager().getApplicationInfo(
-                    packageName, PackageManager.GET_META_DATA);
-            Bundle meta = info.metaData;
+            ApplicationInfo info = suppliedInfo;
+            if (info == null || info.metaData == null) {
+                Context systemContext = getSystemContext();
+                info = systemContext.getPackageManager().getApplicationInfo(
+                        packageName, PackageManager.GET_META_DATA);
+            }
 
+            Bundle meta = info.metaData;
             if (meta != null) {
-                originalFactory = meta.getString(META_ORIGINAL_FACTORY);
+                String factoryFromPackageManager = meta.getString(META_ORIGINAL_FACTORY);
+                if (factoryFromPackageManager != null) {
+                    originalFactory = factoryFromPackageManager;
+                }
                 SignatureSpoofing.install(info);
             } else {
                 Log.w(TAG, "Clone manifest metadata is unavailable for " + packageName);
@@ -106,7 +116,7 @@ public final class HookAppComponentFactory extends AppComponentFactory {
 
     @Override
     public ClassLoader instantiateClassLoader(ClassLoader cl, ApplicationInfo aInfo) {
-        configure(cl, aInfo.packageName);
+        configure(cl, aInfo.packageName, aInfo);
         AppComponentFactory original = delegate;
         return original != null ? original.instantiateClassLoader(cl, aInfo)
                 : super.instantiateClassLoader(cl, aInfo);
@@ -115,7 +125,7 @@ public final class HookAppComponentFactory extends AppComponentFactory {
     @Override
     public Application instantiateApplication(ClassLoader cl, String className)
             throws ClassNotFoundException, IllegalAccessException, InstantiationException {
-        if (!configured) configure(cl, currentProcessPackage());
+        if (!configured) configure(cl, currentProcessPackage(), null);
         AppComponentFactory original = delegate;
         return original != null ? original.instantiateApplication(cl, className)
                 : super.instantiateApplication(cl, className);
