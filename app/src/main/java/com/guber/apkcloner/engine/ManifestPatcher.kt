@@ -24,9 +24,11 @@ class ManifestPatcher {
 		private const val RES_EXPORTED    = 0x01010010  // android:exported
 		private const val RES_INIT_ORDER  = 0x0101001a  // android:initOrder
 		private const val RES_VALUE       = 0x01010024  // android:value (meta-data)
+		private const val RES_APP_COMPONENT_FACTORY = 0x0101057a  // android:appComponentFactory
 
 		/** Class name injected into the clone's manifest as the hook ContentProvider. */
 		const val HOOK_PROVIDER_CLASS = "com.guber.apkcloner.hooks.HookEntryProvider"
+		const val HOOK_FACTORY_CLASS = "com.guber.apkcloner.hooks.HookAppComponentFactory"
 
 		fun extractManifest(apkFile: File): ByteArray {
 			ZipFile(apkFile).use { zip ->
@@ -62,6 +64,7 @@ class ManifestPatcher {
 	private var capturedRoundIconResId: Int? = null
 	// Captures the original Application class name before it is replaced by the shim
 	private var capturedAppClass: String? = null
+	private var capturedAppComponentFactory: String? = null
 
 	fun patch(
 		manifestBytes: ByteArray,
@@ -78,6 +81,7 @@ class ManifestPatcher {
 		capturedIconResId = null
 		capturedRoundIconResId = null
 		capturedAppClass = null
+		capturedAppComponentFactory = null
 		val axml = Axml()
 		val reader = AxmlReader(manifestBytes)
 		reader.accept(axml)
@@ -113,7 +117,8 @@ class ManifestPatcher {
 	private fun injectSpoofingNodes(
 		applicationNode: Axml.Node,
 		newPkg: String,
-		data: SpoofingManifestData
+		data: SpoofingManifestData,
+		originalFactory: String?
 	) {
 		// 1. <provider> — HookEntryProvider
 		val providerNode = Axml.Node()
@@ -136,6 +141,11 @@ class ManifestPatcher {
 		if (data.signingInfoBase64 != null) {
 			applicationNode.children.add(makeMetaNode("spoofing.originalSigningInfo", data.signingInfoBase64))
 		}
+
+		// Preserve the source factory for delegation by HookAppComponentFactory.
+		applicationNode.children.add(makeMetaNode(
+			"cloner.originalAppComponentFactory", originalFactory ?: ""
+		))
 	}
 
 	/** Creates a `<meta-data android:name=[name] android:value=[value] />` node. */
@@ -188,6 +198,7 @@ class ManifestPatcher {
 
 		val attrsToRemove = mutableListOf<Axml.Node.Attr>()
 		var foundAppName = false
+		var foundAppComponentFactory = false
 
 		for (attr in node.attrs) {
 			val attrName = attr.name ?: continue
@@ -201,6 +212,15 @@ class ManifestPatcher {
 				// Remove sharedUserId to prevent signature mismatch failures
 				tagName == "manifest" && attrName == "sharedUserId" -> {
 					attrsToRemove.add(attr)
+				}
+
+				// Preserve and wrap the source AppComponentFactory when early hooks are enabled.
+				tagName == "application" && attrName == "appComponentFactory" && spoofingData != null -> {
+					foundAppComponentFactory = true
+					if (attr.type == NodeVisitor.TYPE_STRING && attr.value is String) {
+						capturedAppComponentFactory = resolveClassName(attr.value as String, oldPkg)
+					}
+					attr.value = HOOK_FACTORY_CLASS
 				}
 
 				// <application android:name="..."> with package shim injection —
@@ -295,6 +315,16 @@ class ManifestPatcher {
 		// Remove marked attributes (sharedUserId)
 		node.attrs.removeAll(attrsToRemove)
 
+		// Inject our factory even when the source APK relies on Android's default factory.
+		if (tagName == "application" && spoofingData != null && !foundAppComponentFactory) {
+			node.attrs.add(makeAttr(
+				"appComponentFactory",
+				RES_APP_COMPONENT_FACTORY,
+				NodeVisitor.TYPE_STRING,
+				HOOK_FACTORY_CLASS
+			))
+		}
+
 		// If the <application> tag has no android:name attribute, inject the shim class
 		if (tagName == "application" && injectPackageShim && !foundAppName) {
 			val nameAttr = Axml.Node.Attr()
@@ -315,7 +345,7 @@ class ManifestPatcher {
 		// the newly added nodes are not themselves processed by patchNode (which would
 		// mangle the originalPackageName meta-data value and the HookEntryProvider class).
 		if (tagName == "application" && spoofingData != null) {
-			injectSpoofingNodes(node, rootNewPkg, spoofingData)
+			injectSpoofingNodes(node, rootNewPkg, spoofingData, capturedAppComponentFactory)
 		}
 	}
 }
