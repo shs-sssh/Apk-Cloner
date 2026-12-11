@@ -21,37 +21,57 @@ import top.canyie.pine.callback.MethodHook;
 /**
  * Installs a Pine hook on PackageManager.getPackageInfo() that replaces the clone's signing
  * certificates with the original app's signing certificates in the returned PackageInfo.
- *
- * This prevents tamper-detection code that calls:
- *   pm.getPackageInfo(context.getPackageName(), GET_SIGNATURES)
- * from detecting that the APK was re-signed with a new key.
- *
- * The original certificates are stored as Base64-encoded Parcel bytes in meta-data entries
- * inside the clone's AndroidManifest.xml, injected by ManifestPatcher during cloning.
  */
 public class SignatureSpoofing {
-
     private static final String TAG = "SigSpoof";
-    private static final String META_ORIG_PKG   = "spoofing.originalPackageName";
-    private static final String META_SIGS        = "spoofing.originalSignatures";
+    private static final String META_ORIG_PKG = "spoofing.originalPackageName";
+    private static final String META_SIGS = "spoofing.originalSignatures";
     private static final String META_SIGNING_INFO = "spoofing.originalSigningInfo";
+    private static volatile boolean installed;
 
+    /** Existing provider entry point, retained as a fallback for API levels without AppComponentFactory. */
     public static void install(Context context) {
+        if (installed) return;
         try {
-            ApplicationInfo ai = context.getPackageManager()
-                .getApplicationInfo(context.getPackageName(), PackageManager.GET_META_DATA);
-            Bundle meta = ai.metaData;
-            if (meta == null) return;
+            ApplicationInfo info = context.getPackageManager().getApplicationInfo(
+                    context.getPackageName(), PackageManager.GET_META_DATA);
+            install(info);
+        } catch (Throwable t) {
+            Log.e(TAG, "Provider signature hook setup failed", t);
+        }
+    }
 
-            String clonePkg   = context.getPackageName();
-            String origPkg    = meta.getString(META_ORIG_PKG);
-            String sigsB64    = meta.getString(META_SIGS);
+    /**
+     * Early entry point used by HookAppComponentFactory. It is called before the target
+     * Application is instantiated, so failures are logged rather than aborting startup.
+     */
+    public static synchronized void install(ApplicationInfo appInfo) {
+        if (installed || appInfo == null) return;
+        try {
+            // Ensure Pine is initialized before any target app class is initialized.
+            Pine.ensureInitialized();
+
+            Bundle meta = appInfo.metaData;
+            if (meta == null) {
+                Log.w(TAG, "No manifest meta-data for " + appInfo.packageName);
+                return;
+            }
+
+            String clonePkg = appInfo.packageName;
+            String origPkg = meta.getString(META_ORIG_PKG);
+            String sigsB64 = meta.getString(META_SIGS);
             String sigInfoB64 = meta.getString(META_SIGNING_INFO);
 
-            if (origPkg == null || sigsB64 == null) return;
+            if (clonePkg == null || origPkg == null || sigsB64 == null) {
+                Log.w(TAG, "Signature meta-data is incomplete for " + clonePkg);
+                return;
+            }
 
             Signature[] origSigs = deserializeSigs(sigsB64);
-            if (origSigs == null || origSigs.length == 0) return;
+            if (origSigs == null || origSigs.length == 0) {
+                Log.w(TAG, "No original signatures could be decoded");
+                return;
+            }
 
             SigningInfo origSigInfo = null;
             if (Build.VERSION.SDK_INT >= 28 && sigInfoB64 != null) {
@@ -59,25 +79,21 @@ public class SignatureSpoofing {
             }
 
             hookGetPackageInfo(clonePkg, origSigs, origSigInfo);
-            Log.i(TAG, "Hook installed for " + clonePkg + " → " + origPkg
+            installed = true;
+            Log.i(TAG, "Early hook installed for " + clonePkg + " -> " + origPkg
                     + " (" + origSigs.length + " cert(s))");
-
         } catch (Throwable t) {
-            Log.e(TAG, "install failed", t);
+            Log.e(TAG, "Early signature hook install failed", t);
         }
     }
-
-    // ── Hooking ───────────────────────────────────────────────────────────────
 
     private static void hookGetPackageInfo(
             final String clonePkg,
             final Signature[] origSigs,
             final SigningInfo origSigInfo) throws Exception {
 
-        // Primary overload: getPackageInfo(String packageName, int flags)
-        // Present on all API levels.
         Method m1 = Class.forName("android.app.ApplicationPackageManager")
-            .getDeclaredMethod("getPackageInfo", String.class, int.class);
+                .getDeclaredMethod("getPackageInfo", String.class, int.class);
 
         Pine.hook(m1, new MethodHook() {
             @Override
@@ -92,14 +108,12 @@ public class SignatureSpoofing {
             }
         });
 
-        // Secondary overload introduced in Android 13 (API 33):
-        // getPackageInfo(String packageName, PackageManager.PackageInfoFlags flags)
         if (Build.VERSION.SDK_INT >= 33) {
             try {
                 Class<?> flagsClass = Class.forName(
-                    "android.content.pm.PackageManager$PackageInfoFlags");
+                        "android.content.pm.PackageManager$PackageInfoFlags");
                 Method m2 = Class.forName("android.app.ApplicationPackageManager")
-                    .getDeclaredMethod("getPackageInfo", String.class, flagsClass);
+                        .getDeclaredMethod("getPackageInfo", String.class, flagsClass);
 
                 Pine.hook(m2, new MethodHook() {
                     @Override
@@ -108,30 +122,32 @@ public class SignatureSpoofing {
                         if (pi == null || !clonePkg.equals(pi.packageName)) return;
                         pi.signatures = origSigs;
                         if (origSigInfo != null) pi.signingInfo = origSigInfo;
-                        Log.d(TAG, "getPackageInfo() intercepted — signatures replaced");
+                        Log.d(TAG, "getPackageInfo(flags) intercepted — signatures replaced");
                     }
                 });
-            } catch (Throwable ignored) {
-                // API 33+ overload not found — primary hook is sufficient
+            } catch (Throwable t) {
+                Log.w(TAG, "PackageInfoFlags overload unavailable", t);
             }
         }
     }
-
-    // ── Deserialization ───────────────────────────────────────────────────────
 
     private static Signature[] deserializeSigs(String b64) {
         try {
             byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
             Parcel p = Parcel.obtain();
-            p.unmarshall(bytes, 0, bytes.length);
-            p.setDataPosition(0);
-            Parcelable[] arr = p.readParcelableArray(Signature.class.getClassLoader());
-            p.recycle();
-            if (arr == null) return null;
-            Signature[] out = new Signature[arr.length];
-            System.arraycopy(arr, 0, out, 0, arr.length);
-            return out;
+            try {
+                p.unmarshall(bytes, 0, bytes.length);
+                p.setDataPosition(0);
+                Parcelable[] arr = p.readParcelableArray(Signature.class.getClassLoader());
+                if (arr == null) return null;
+                Signature[] out = new Signature[arr.length];
+                System.arraycopy(arr, 0, out, 0, arr.length);
+                return out;
+            } finally {
+                p.recycle();
+            }
         } catch (Throwable t) {
+            Log.e(TAG, "Unable to deserialize original signatures", t);
             return null;
         }
     }
@@ -142,12 +158,15 @@ public class SignatureSpoofing {
         try {
             byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
             Parcel p = Parcel.obtain();
-            p.unmarshall(bytes, 0, bytes.length);
-            p.setDataPosition(0);
-            SigningInfo info = SigningInfo.CREATOR.createFromParcel(p);
-            p.recycle();
-            return info;
+            try {
+                p.unmarshall(bytes, 0, bytes.length);
+                p.setDataPosition(0);
+                return SigningInfo.CREATOR.createFromParcel(p);
+            } finally {
+                p.recycle();
+            }
         } catch (Throwable t) {
+            Log.e(TAG, "Unable to deserialize original SigningInfo", t);
             return null;
         }
     }
