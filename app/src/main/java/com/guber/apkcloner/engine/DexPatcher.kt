@@ -1,9 +1,7 @@
 package com.guber.apkcloner.engine
 
-import android.os.Build
 import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
-import org.jf.dexlib2.Opcodes
 import org.jf.dexlib2.builder.MutableMethodImplementation
 import org.jf.dexlib2.builder.instruction.BuilderInstruction21c
 import org.jf.dexlib2.builder.instruction.BuilderInstruction31c
@@ -42,7 +40,7 @@ import java.util.zip.ZipOutputStream
 
 class DexPatcher {
 
-	fun patchApk(apkFile: File, oldPackageName: String, newPackageName: String, minSdk: Int) {
+	fun patchApk(apkFile: File, oldPackageName: String, newPackageName: String) {
 		val oldPath = oldPackageName.replace('.', '/')
 		val newPath = newPackageName.replace('.', '/')
 		val patchedDexFiles = mutableMapOf<String, File>()
@@ -60,7 +58,7 @@ class DexPatcher {
 					try {
 						tempDex.writeBytes(dexBytes)
 						val outFile = File(apkFile.parentFile, "out_${entry.name}")
-						patchDexFile(tempDex, outFile, oldPackageName, newPackageName, oldPath, newPath, minSdk)
+						patchDexFile(tempDex, outFile, oldPackageName, newPackageName, oldPath, newPath)
 						patchedDexFiles[entry.name] = outFile
 					} finally {
 						tempDex.delete()
@@ -83,10 +81,11 @@ class DexPatcher {
 		newPkg: String,
 		oldPath: String,
 		newPath: String,
-		minSdk: Int
 	) {
-		val opcodes = Opcodes.forApi(maxOf(minSdk, Build.VERSION.SDK_INT))
-		val dex = DexFileFactory.loadDexFile(dexFile, opcodes)
+		// Preserve the source DEX version. Upgrading it to the device API can make ART
+		// reject legacy methods that were tolerated in the original APK.
+		val dex = DexFileFactory.loadDexFile(dexFile, null)
+		val opcodes = dex.opcodes
 
 		val patchedClasses = dex.classes.map { classDef ->
 			if (classNeedsPatching(classDef, oldPkg, oldPath)) {
