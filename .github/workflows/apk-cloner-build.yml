@@ -23,20 +23,14 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      # GitHub-hosted Ubuntu runners already include Android command-line tools.
-      # Do not use android-actions/setup-android here: its default package list
-      # includes the obsolete "tools" SDK package and fails before Gradle starts.
-      - name: Install Android SDK packages
-        shell: bash
-        run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            echo "sdkmanager not found at $SDKMANAGER"
-            find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -name sdkmanager -type f
-            exit 1
-          fi
-          yes | "$SDKMANAGER" --licenses >/dev/null
-          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: |
+            platform-tools
+            platforms;android-34
+            build-tools;34.0.0
 
       - name: Configure Android SDK path
         run: echo "sdk.dir=$ANDROID_HOME" > local.properties
