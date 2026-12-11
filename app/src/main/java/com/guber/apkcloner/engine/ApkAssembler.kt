@@ -160,7 +160,7 @@ class ApkAssembler {
 		val nlp = nativeLibPatcher
 		if (nlp != null && nlp.shouldPatch(name)) {
 			val raw = zin.readBytes()
-			return nlp.patch(raw) ?: raw
+			return nlp.patch(raw, name) ?: raw
 		}
 
 		return null
@@ -233,7 +233,7 @@ class ApkAssembler {
 						}
 						nlp != null && nlp.shouldPatch(name) -> {
 							val raw = zin.readBytes()
-							val patched = nlp.patch(raw) ?: raw
+							val patched = nlp.patch(raw, name) ?: raw
 							writeRawEntry(newEntry, entry, patched, zout)
 						}
 						else -> {
